@@ -17,6 +17,8 @@ updates:
           - minor
           - patch
     ignore:
+      # @types/node must stay on the production Node major (see .node-version
+      # and scripts/check-node-version.mjs); move both together by hand.
       - dependency-name: "@types/node"
         update-types:
           - "version-update:semver-major"

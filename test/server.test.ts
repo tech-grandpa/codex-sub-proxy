@@ -1,18 +1,18 @@
+import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
-import assert from "node:assert/strict";
-
-import { createApp } from "../src/server.js";
-import type { Config } from "../src/config.js";
+import { type Config, loadConfig } from "../src/config.js";
 import type { ResponsesForwarder } from "../src/responses.js";
+import { createApp } from "../src/server.js";
 
 const testConfig: Config = {
+  ...loadConfig({}),
   host: "127.0.0.1",
   port: 0,
   proxyApiKey: "secret",
   codexBaseUrl: "https://chatgpt.com/backend-api/codex",
   codexResponsesPath: "/responses",
-  codexModels: ["gpt-5.5"]
+  codexModels: ["gpt-5.5"],
 };
 
 test("POST /v1/responses streams upstream SSE when stream is true", async () => {
@@ -22,7 +22,7 @@ test("POST /v1/responses streams upstream SSE when stream is true", async () => 
     },
     async stream() {
       return new Response('event: response.output_text.delta\ndata: {"delta":"ok"}\n\n', { status: 200 });
-    }
+    },
   };
 
   await withServer(forwarder, async (baseUrl) => {
@@ -30,9 +30,9 @@ test("POST /v1/responses streams upstream SSE when stream is true", async () => 
       method: "POST",
       headers: {
         Authorization: "Bearer secret",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
-      body: JSON.stringify({ model: "gpt-5.5", input: "hello", stream: true })
+      body: JSON.stringify({ model: "gpt-5.5", input: "hello", stream: true }),
     });
 
     assert.equal(response.status, 200);
@@ -47,16 +47,19 @@ test("POST /v1/chat/completions translates upstream SSE into chat chunks", async
       throw new Error("unexpected non-streaming forward");
     },
     async stream() {
-      return new Response([
-        "event: response.output_text.delta",
-        'data: {"type":"response.output_text.delta","delta":"hi"}',
-        "",
-        "event: response.completed",
-        'data: {"type":"response.completed","response":{"usage":{"total_tokens":3}}}',
-        "",
-        ""
-      ].join("\n"), { status: 200 });
-    }
+      return new Response(
+        [
+          "event: response.output_text.delta",
+          'data: {"type":"response.output_text.delta","delta":"hi"}',
+          "",
+          "event: response.completed",
+          'data: {"type":"response.completed","response":{"usage":{"total_tokens":3}}}',
+          "",
+          "",
+        ].join("\n"),
+        { status: 200 },
+      );
+    },
   };
 
   await withServer(forwarder, async (baseUrl) => {
@@ -64,13 +67,13 @@ test("POST /v1/chat/completions translates upstream SSE into chat chunks", async
       method: "POST",
       headers: {
         Authorization: "Bearer secret",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
       body: JSON.stringify({
         model: "gpt-5.5",
         stream: true,
-        messages: [{ role: "user", content: "hello" }]
-      })
+        messages: [{ role: "user", content: "hello" }],
+      }),
     });
 
     assert.equal(response.status, 200);
@@ -94,7 +97,7 @@ test("POST /v1/chat/completions maps web_search_options before forwarding", asyn
     },
     async stream() {
       throw new Error("unexpected stream");
-    }
+    },
   };
 
   await withServer(forwarder, async (baseUrl) => {
@@ -102,7 +105,7 @@ test("POST /v1/chat/completions maps web_search_options before forwarding", asyn
       method: "POST",
       headers: {
         Authorization: "Bearer secret",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
       body: JSON.stringify({
         model: "gpt-5.5",
@@ -114,12 +117,12 @@ test("POST /v1/chat/completions maps web_search_options before forwarding", asyn
               country: "GB",
               city: "London",
               region: "London",
-              timezone: "Europe/London"
-            }
-          }
+              timezone: "Europe/London",
+            },
+          },
         },
-        messages: [{ role: "user", content: "hello" }]
-      })
+        messages: [{ role: "user", content: "hello" }],
+      }),
     });
 
     assert.equal(response.status, 200);
@@ -134,32 +137,282 @@ test("POST /v1/chat/completions maps web_search_options before forwarding", asyn
         country: "GB",
         city: "London",
         region: "London",
-        timezone: "Europe/London"
-      }
-    }
+        timezone: "Europe/London",
+      },
+    },
   ]);
   assert.equal(forwardedPayload?.tool_choice, "auto");
   assert.equal(forwardedPayload?.web_search_options, undefined);
 });
 
 test("file upload endpoints report an explicit unsupported response", async () => {
-  const forwarder = unexpectedForwarder();
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      throw new Error("unexpected forward");
+    },
+    async stream() {
+      throw new Error("unexpected stream");
+    },
+  };
 
   await withServer(forwarder, async (baseUrl) => {
     const response = await fetch(`${baseUrl}/v1/files`, {
       method: "POST",
-      headers: { Authorization: "Bearer secret" }
+      headers: { Authorization: "Bearer secret" },
     });
 
     assert.equal(response.status, 501);
     assert.deepEqual(await response.json(), {
       error: {
         type: "not_implemented",
-        message: "/v1/files is not implemented; pass file content as Responses input_file parts instead"
-      }
+        message: "/v1/files is not implemented; pass file content as Responses input_file parts instead",
+      },
     });
   });
 });
+
+test("request schemas and configured body limits reject invalid payloads before forwarding", async () => {
+  let forwards = 0;
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      forwards += 1;
+      return {};
+    },
+    async stream() {
+      forwards += 1;
+      return new Response();
+    },
+  };
+  await withServer(
+    forwarder,
+    async (baseUrl) => {
+      for (const body of [
+        { model: "gpt-5.5" },
+        { input: "hello" },
+        { model: "gpt-5.5", input: "hello", stream: "yes" },
+      ]) {
+        const response = await fetch(`${baseUrl}/v1/responses`, {
+          method: "POST",
+          headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, 400);
+      }
+      const oversized = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "gpt-5.5", input: "x".repeat(200) }),
+      });
+      assert.equal(oversized.status, 413);
+      assert.equal(forwards, 0);
+    },
+    { ...testConfig, maxRequestBytes: 100 },
+  );
+});
+
+test("streaming failures close the response after headers have been sent", async () => {
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      throw new Error("unexpected forward");
+    },
+    async stream() {
+      let readCount = 0;
+      return new Response(
+        new ReadableStream({
+          async pull(controller) {
+            if (readCount++ === 0) {
+              controller.enqueue(new TextEncoder().encode("data: first\n\n"));
+            } else {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              controller.error(new Error("upstream stream failed"));
+            }
+          },
+        }),
+      );
+    },
+  };
+
+  await withServer(forwarder, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/v1/responses`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer secret",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ model: "gpt-5.5", input: "hello", stream: true }),
+    });
+
+    await assert.rejects(response.text());
+  });
+});
+
+test("requests receive correlation IDs and authenticated metrics", async () => {
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      return { output_text: "ok" };
+    },
+    async stream() {
+      throw new Error("unexpected stream");
+    },
+  };
+  await withServer(forwarder, async (baseUrl) => {
+    const health = await fetch(`${baseUrl}/healthz`, { headers: { "X-Request-Id": "caller-request-1" } });
+    assert.equal(health.headers.get("x-request-id"), "caller-request-1");
+
+    const unauthorized = await fetch(`${baseUrl}/metrics`);
+    assert.equal(unauthorized.status, 401);
+    const metrics = await fetch(`${baseUrl}/metrics`, { headers: { Authorization: "Bearer secret" } });
+    assert.equal(metrics.status, 200);
+    assert.match(await metrics.text(), /codex_proxy_http_requests_total/);
+  });
+});
+
+test("streaming chat maps function calls, refusal, annotations, non-text output, and usage", async () => {
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      throw new Error("unexpected forward");
+    },
+    async stream() {
+      return new Response(
+        [
+          'data: {"type":"response.refusal.delta","delta":"no"}',
+          "",
+          'data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","url":"https://example.test"}}',
+          "",
+          'data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call_1","name":"lookup","arguments":""}}',
+          "",
+          'data: {"type":"response.function_call_arguments.delta","output_index":1,"delta":"{\\"id\\":1}"}',
+          "",
+          'data: {"type":"response.output_item.done","output_index":2,"item":{"type":"image_generation_call","id":"image_1"}}',
+          "",
+          'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}}',
+          "",
+          "",
+        ].join("\n"),
+      );
+    },
+  };
+
+  await withServer(forwarder, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: "gpt-5.5",
+        stream: true,
+        stream_options: { include_usage: true },
+        messages: [{ role: "user", content: "hello" }],
+      }),
+    });
+    const body = await response.text();
+    assert.match(body, /"refusal":"no"/);
+    assert.match(body, /"annotations":\[\{"type":"url_citation"/);
+    assert.match(body, /"tool_calls":\[\{"index":0,"id":"call_1"/);
+    assert.match(body, /"arguments":"\{\\"id\\":1\}"/);
+    assert.match(body, /"response_output":\[\{"type":"image_generation_call"/);
+    assert.match(body, /"finish_reason":"tool_calls"/);
+    assert.match(body, /"choices":\[\],"usage":\{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5\}/);
+  });
+});
+
+test("stream idle deadlines terminate stalled upstream bodies", async () => {
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      throw new Error("unexpected forward");
+    },
+    async stream() {
+      return new Response(new ReadableStream({}));
+    },
+  };
+
+  await withServer(
+    forwarder,
+    async (baseUrl) => {
+      const response = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "gpt-5.5", input: "hello", stream: true }),
+      });
+      await assert.rejects(response.text());
+    },
+    { ...testConfig, upstreamIdleTimeoutMs: 10 },
+  );
+});
+
+test("concurrent stream limits reject excess streams and caller disconnect aborts forwarding", async () => {
+  let forwardedSignal: AbortSignal | undefined;
+  const forwarder: ResponsesForwarder = {
+    async forward() {
+      throw new Error("unexpected forward");
+    },
+    async stream(_payload, options) {
+      forwardedSignal = options?.signal;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("data: first\n\n"));
+          },
+        }),
+      );
+    },
+  };
+
+  await withServer(
+    forwarder,
+    async (baseUrl) => {
+      const controller = new AbortController();
+      const first = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "gpt-5.5", input: "hello", stream: true }),
+        signal: controller.signal,
+      });
+      const second = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { Authorization: "Bearer secret", "Content-Type": "application/json" },
+        body: JSON.stringify({ model: "gpt-5.5", input: "hello", stream: true }),
+      });
+      assert.equal(second.status, 429);
+      controller.abort();
+      await assert.rejects(first.text());
+      await waitFor(() => forwardedSignal?.aborted === true);
+      assert.equal(forwardedSignal?.aborted, true);
+    },
+    { ...testConfig, maxConcurrentStreams: 1 },
+  );
+});
+
+async function withServer(
+  forwarder: ResponsesForwarder,
+  run: (baseUrl: string) => Promise<void>,
+  config: Config = testConfig,
+): Promise<void> {
+  const server = createServer(createApp({ config, forwarder }));
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+
+  const address = server.address();
+  assert(address && typeof address === "object");
+
+  try {
+    await run(`http://127.0.0.1:${address.port}`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+  }
+}
+
+async function waitFor(condition: () => boolean, timeoutMs = 500): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error("Timed out waiting for condition");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
 
 test("health check bypasses caller authentication", async () => {
   await withServer(unexpectedForwarder(), async (baseUrl) => {
@@ -175,16 +428,16 @@ test("models endpoint requires authentication and lists configured models", asyn
     const unauthorized = await fetch(`${baseUrl}/v1/models`);
     assert.equal(unauthorized.status, 401);
     assert.deepEqual(await unauthorized.json(), {
-      error: { type: "unauthorized", message: "Missing or invalid bearer token" }
+      error: { type: "unauthorized", message: "Missing or invalid bearer token" },
     });
 
     const response = await fetch(`${baseUrl}/v1/models`, {
-      headers: { Authorization: "Bearer secret" }
+      headers: { Authorization: "Bearer secret" },
     });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
       object: "list",
-      data: [{ id: "gpt-5.5", object: "model", created: 0, owned_by: "openai" }]
+      data: [{ id: "gpt-5.5", object: "model", created: 0, owned_by: "openai" }],
     });
   });
 });
@@ -198,7 +451,7 @@ test("non-streaming responses are forwarded with stream disabled", async () => {
     },
     async stream() {
       throw new Error("unexpected stream");
-    }
+    },
   };
 
   await withServer(forwarder, async (baseUrl) => {
@@ -206,9 +459,9 @@ test("non-streaming responses are forwarded with stream disabled", async () => {
       method: "POST",
       headers: {
         Authorization: "Bearer secret",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
-      body: JSON.stringify({ model: "gpt-5.5", input: "hello" })
+      body: JSON.stringify({ model: "gpt-5.5", input: "hello" }),
     });
 
     assert.equal(response.status, 200);
@@ -225,7 +478,7 @@ test("non-streaming chat completions translate the upstream response", async () 
     },
     async stream() {
       throw new Error("unexpected stream");
-    }
+    },
   };
 
   await withServer(forwarder, async (baseUrl) => {
@@ -233,13 +486,13 @@ test("non-streaming chat completions translate the upstream response", async () 
       method: "POST",
       headers: {
         Authorization: "Bearer secret",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
-      body: JSON.stringify({ model: "gpt-5.5", messages: [{ role: "user", content: "hello" }] })
+      body: JSON.stringify({ model: "gpt-5.5", messages: [{ role: "user", content: "hello" }] }),
     });
 
     assert.equal(response.status, 200);
-    const body = await response.json() as {
+    const body = (await response.json()) as {
       choices: Array<{
         message: { content: string };
         finish_reason: string;
@@ -258,21 +511,21 @@ test("invalid JSON and unknown routes return OpenAI-shaped errors", async () => 
       method: "POST",
       headers: {
         Authorization: "Bearer secret",
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
       },
-      body: "not-json"
+      body: "not-json",
     });
     assert.equal(invalidJson.status, 400);
     assert.deepEqual(await invalidJson.json(), {
-      error: { type: "invalid_json", message: "Request body must be valid JSON" }
+      error: { type: "invalid_json", message: "Request body must be valid JSON" },
     });
 
     const missing = await fetch(`${baseUrl}/missing`, {
-      headers: { Authorization: "Bearer secret" }
+      headers: { Authorization: "Bearer secret" },
     });
     assert.equal(missing.status, 404);
     assert.deepEqual(await missing.json(), {
-      error: { type: "not_found", message: "Route not found" }
+      error: { type: "not_found", message: "Route not found" },
     });
   });
 });
@@ -284,25 +537,6 @@ function unexpectedForwarder(): ResponsesForwarder {
     },
     async stream() {
       throw new Error("unexpected stream");
-    }
+    },
   };
-}
-
-async function withServer(forwarder: ResponsesForwarder, run: (baseUrl: string) => Promise<void>): Promise<void> {
-  const server = createServer(createApp({ config: testConfig, forwarder }));
-
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", resolve);
-  });
-
-  const address = server.address();
-  assert(address && typeof address === "object");
-
-  try {
-    await run(`http://127.0.0.1:${address.port}`);
-  } finally {
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => error ? reject(error) : resolve());
-    });
-  }
 }

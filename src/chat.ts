@@ -57,7 +57,7 @@ const RESPONSES_PASSTHROUGH_FIELDS = [
   "prompt_cache_key",
   "truncation",
   "include",
-  "web_search_options"
+  "web_search_options",
 ] as const;
 
 export type ResponseInputContent = string | ResponseContentPart[];
@@ -106,7 +106,7 @@ export function chatToResponsesPayload(request: ChatCompletionRequest): Response
       input.push({
         type: "function_call_output",
         call_id: requireToolCallId(message),
-        output: normalizeToolOutput(message.content)
+        output: normalizeToolOutput(message.content),
       });
       continue;
     }
@@ -118,7 +118,7 @@ export function chatToResponsesPayload(request: ChatCompletionRequest): Response
     model: request.model,
     instructions: instructions.length > 0 ? instructions.join("\n\n") : undefined,
     input,
-    stream: request.stream === true
+    stream: request.stream === true,
   };
 
   for (const field of RESPONSES_PASSTHROUGH_FIELDS) {
@@ -215,7 +215,7 @@ function parseChatToolCalls(toolCalls: unknown): ResponseFunctionCall[] {
       type: "function_call",
       call_id: callId,
       name,
-      arguments: typeof args === "string" ? args : JSON.stringify(args ?? {})
+      arguments: typeof args === "string" ? args : JSON.stringify(args ?? {}),
     };
   });
 }
@@ -240,7 +240,11 @@ function normalizeToolOutput(content: unknown): string {
       .filter(Boolean)
       .join("\n");
   }
-  return String(content);
+  try {
+    return JSON.stringify(content);
+  } catch {
+    throw new HttpError(400, "invalid_request", "Tool message content must be serializable");
+  }
 }
 
 function parseChatTools(tools: unknown): unknown[] {
@@ -297,7 +301,7 @@ function applyChatWebSearchOptions(payload: ResponsesPayload): ResponsesPayload 
   return {
     ...rest,
     tools: [webSearchTool],
-    tool_choice: rest.tool_choice ?? "auto"
+    tool_choice: rest.tool_choice ?? "auto",
   };
 }
 
@@ -326,7 +330,7 @@ function normalizeWebSearchUserLocation(value: unknown): Record<string, unknown>
   if (object.type === "approximate" && approximate && typeof approximate === "object" && !Array.isArray(approximate)) {
     return {
       type: "approximate",
-      ...(approximate as Record<string, unknown>)
+      ...(approximate as Record<string, unknown>),
     };
   }
 
@@ -338,17 +342,23 @@ function normalizeWebSearchUserLocation(value: unknown): Record<string, unknown>
 }
 
 export function responsesToChatCompletion(response: unknown, model: string): Record<string, unknown> {
-  const { text, toolCalls } = extractAssistantParts(response);
+  const { text, toolCalls, refusal, annotations, nonTextOutput } = extractAssistantParts(response);
   const created = Math.floor(Date.now() / 1000);
 
-  // OpenAI returns null content for tool-call-only messages; plain text stays a string.
+  // OpenAI returns null content for tool-call-only or refusal-only messages;
+  // plain text stays a string.
   const message: Record<string, unknown> = {
     role: "assistant",
-    content: toolCalls.length > 0 && text.length === 0 ? null : text
+    content: (toolCalls.length > 0 || refusal !== undefined) && text.length === 0 ? null : text,
   };
   if (toolCalls.length > 0) {
     message.tool_calls = toolCalls;
   }
+  if (refusal !== undefined) message.refusal = refusal;
+  if (annotations.length > 0) message.annotations = annotations;
+  // Output that has no chat equivalent (image generation, ...) is exposed
+  // verbatim instead of being silently dropped.
+  if (nonTextOutput.length > 0) message.response_output = nonTextOutput;
 
   return {
     id: `chatcmpl_${randomUUID().replaceAll("-", "")}`,
@@ -359,23 +369,29 @@ export function responsesToChatCompletion(response: unknown, model: string): Rec
       {
         index: 0,
         message,
-        finish_reason: chatFinishReason(response, toolCalls.length > 0)
-      }
+        finish_reason: chatFinishReason(response, toolCalls.length > 0),
+      },
     ],
-    usage: toChatUsage(isPlainObject(response) ? response.usage : undefined)
+    usage: toChatUsage(isPlainObject(response) ? response.usage : undefined),
   };
 }
 
 interface AssistantParts {
   text: string;
   toolCalls: Record<string, unknown>[];
+  refusal?: string;
+  annotations: unknown[];
+  nonTextOutput: unknown[];
 }
 
 function extractAssistantParts(response: unknown): AssistantParts {
-  if (!isPlainObject(response)) return { text: "", toolCalls: [] };
+  if (!isPlainObject(response)) return { text: "", toolCalls: [], annotations: [], nonTextOutput: [] };
 
   const toolCalls: Record<string, unknown>[] = [];
   const parts: string[] = [];
+  const annotations: unknown[] = [];
+  const nonTextOutput: unknown[] = [];
+  let refusal: string | undefined;
 
   const output = Array.isArray(response.output) ? response.output : [];
   for (const item of output) {
@@ -387,24 +403,36 @@ function extractAssistantParts(response: unknown): AssistantParts {
         type: "function",
         function: {
           name: typeof item.name === "string" ? item.name : "",
-          arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {})
-        }
+          arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}),
+        },
       });
       continue;
     }
 
     // Only assistant message text is content; reasoning items also carry text parts.
-    if (item.type !== undefined && item.type !== "message") continue;
+    if (item.type === "reasoning") continue;
+    if (item.type !== undefined && item.type !== "message") {
+      nonTextOutput.push(item);
+      continue;
+    }
     if (!Array.isArray(item.content)) continue;
     for (const part of item.content) {
       if (!isPlainObject(part)) continue;
-      if (part.type !== undefined && part.type !== "output_text" && part.type !== "text") continue;
+      if (part.type === "refusal") {
+        if (typeof part.refusal === "string") refusal = part.refusal;
+        continue;
+      }
+      if (part.type !== undefined && part.type !== "output_text" && part.type !== "text") {
+        nonTextOutput.push(part);
+        continue;
+      }
       if (typeof part.text === "string") parts.push(part.text);
+      if (Array.isArray(part.annotations)) annotations.push(...part.annotations);
     }
   }
 
   const text = typeof response.output_text === "string" ? response.output_text : parts.join("");
-  return { text, toolCalls };
+  return { text, toolCalls, refusal, annotations, nonTextOutput };
 }
 
 export function extractOutputText(response: unknown): string {
@@ -437,7 +465,7 @@ export function toChatUsage(usage: unknown): Record<string, unknown> | undefined
   const chatUsage: Record<string, unknown> = {
     prompt_tokens: promptTokens,
     completion_tokens: completionTokens,
-    total_tokens: typeof usage.total_tokens === "number" ? usage.total_tokens : promptTokens + completionTokens
+    total_tokens: typeof usage.total_tokens === "number" ? usage.total_tokens : promptTokens + completionTokens,
   };
 
   const inputDetails = usage.input_tokens_details;
@@ -470,7 +498,7 @@ function parseChatMessage(value: unknown): ChatMessage {
     role: message.role,
     content: message.content,
     tool_calls: message.tool_calls,
-    tool_call_id: message.tool_call_id
+    tool_call_id: message.tool_call_id,
   };
 }
 
@@ -479,13 +507,11 @@ function normalizeContent(content: unknown): ResponseInputContent {
   if (typeof content === "string") return content;
 
   if (Array.isArray(content)) {
-    const parts = content
-      .map(normalizeContentPart)
-      .filter((part): part is ResponseContentPart => part !== undefined);
+    const parts = content.map(normalizeContentPart).filter((part): part is ResponseContentPart => part !== undefined);
 
     if (parts.every((part) => part.type === "input_text")) {
       return parts
-        .map((part) => typeof part.text === "string" ? part.text : "")
+        .map((part) => (typeof part.text === "string" ? part.text : ""))
         .filter(Boolean)
         .join("\n");
     }
@@ -493,14 +519,14 @@ function normalizeContent(content: unknown): ResponseInputContent {
     return parts;
   }
 
-  return String(content);
+  throw new HttpError(400, "invalid_request", "Message content must be a string, an array, or null");
 }
 
 function normalizeInstructionContent(content: unknown): string {
   const normalized = normalizeContent(content);
   if (typeof normalized === "string") return normalized;
   return normalized
-    .map((part) => typeof part.text === "string" ? part.text : "")
+    .map((part) => (typeof part.text === "string" ? part.text : ""))
     .filter(Boolean)
     .join("\n");
 }
