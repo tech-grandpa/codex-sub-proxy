@@ -18,7 +18,7 @@ env:
 
 jobs:
   test:
-    name: Test (production Node)
+    name: Test
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.changes.outputs.docs_only }}
