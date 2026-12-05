@@ -1,4 +1,4 @@
-ARG NODE_VERSION=26.5.0
+ARG NODE_VERSION=26.14.0
 
 FROM node:${NODE_VERSION}-alpine AS dependencies
 WORKDIR /app

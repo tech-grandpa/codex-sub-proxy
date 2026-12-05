@@ -18,11 +18,11 @@
     "smoke": "./scripts/smoke-test.sh"
   },
   "engines": {
-    "node": "26.5.0"
+    "node": "26.14.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
-    "@types/node": "26.1.1",
+    "@biomejs/biome": "^2.6.10",
+    "@types/node": "26.6.11",
     "typescript": "^7.0.2"
   }
 }

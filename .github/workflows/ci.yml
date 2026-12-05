@@ -24,7 +24,7 @@ jobs:
       docs_only: ${{ steps.changes.outputs.docs_only }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
@@ -89,7 +89,7 @@ jobs:
 
       - name: Set up Node.js
         if: steps.changes.outputs.docs_only != 'true'
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: .node-version
           cache: npm
@@ -122,7 +122,7 @@ jobs:
 
       - name: Check out repository
         if: needs.test.outputs.docs_only != 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Docker Buildx
         if: needs.test.outputs.docs_only != 'true'
