@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/tech-grandpa/codex-sub-proxy/compare/v0.2.1...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* harden proxy runtime and compatibility ([#32](https://github.com/tech-grandpa/codex-sub-proxy/issues/32)) ([7abbc15](https://github.com/tech-grandpa/codex-sub-proxy/commit/7abbc150205f2090cdf0c2ac8173efe26d6d89cd))
+
 ## [0.2.1](https://github.com/tech-grandpa/codex-sub-proxy/compare/v0.2.0...v0.2.1) (2026-10-22)
 
 
