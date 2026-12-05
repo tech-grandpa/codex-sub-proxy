@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/tech-grandpa/codex-sub-proxy/compare/v0.2.1...v0.3.0) (2026-12-05)
+
+
+### Features
+
+* harden proxy runtime and compatibility ([#32](https://github.com/tech-grandpa/codex-sub-proxy/issues/32)) ([7abbc15](https://github.com/tech-grandpa/codex-sub-proxy/commit/7abbc150205f2090cdf0c2ac8173efe26d6d89cd))
+
+### ⚠ Upgrade notes
+
+Docker image users need no action: the image ships the required runtime. If you run the proxy from source (for example on a shared host), check the following before updating:
+
+* **Node.js is now pinned to exactly 26.14.0** (previously `>=22`). `.npmrc` sets `engine-strict=true`, so `npm ci` / `npm install` fail on any other version. Install Node 26.14.0 side by side with a version manager that reads `.node-version` (`nodenv`, `asdf`, `mise`, `nvm`, `fnm`) instead of changing the system Node.
+* **`@types/node` moves from 22.x to 26.x**, and **Biome 2.6** is a new dev dependency.
+* **Stricter request and upstream validation:** chat message `content` must be a string, an array, or `null` (otherwise `400`); malformed or truncated upstream responses fail with `502 upstream_protocol_error`; upstream HTTP failures use specific error types (`upstream_unavailable`, `upstream_rejected`, `upstream_auth_error`, `upstream_rate_limited`); unexpected internal errors return a generic message.
+* **New timeout and limit defaults** apply (stream idle timeout 30 s, non-streaming response deadline 120 s, 100 concurrent streams per process). Set `OPENAI_TOKEN_FILE` to persist rotated refresh tokens; Docker Compose does this by default.
+
+See the [Upgrading](https://github.com/tech-grandpa/codex-sub-proxy#upgrading) section of the README for details.
+
 ## [0.2.1](https://github.com/tech-grandpa/codex-sub-proxy/compare/v0.2.0...v0.2.1) (2026-10-22)
 
 
